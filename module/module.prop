@@ -1,0 +1,6 @@
+id=zygisk-oplus-leaudio
+name=OPlus LE Audio Unlock (Zygisk)
+version=v1.0
+versionCode=1
+author=AndroPlus
+description=ColorOS の Bluetooth スタックをメモリ上でパッチし、非OPPO製 LE Audio イヤホンを LC3 で使えるようにする（Zygisk 必須・パッチ箇所は実行時に検索）
