@@ -2,6 +2,11 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanRecord;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.os.Looper;
 import android.os.ParcelUuid;
@@ -9,6 +14,7 @@ import android.os.ParcelUuid;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,6 +34,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code connect <MAC>} — allow LE Audio/CSIP/VCP, forbid BASS and A2DP/HFP, then connect LE Audio</li>
  *   <li>{@code connect-all} — the same for every bonded device with an LE Audio UUID</li>
  *   <li>{@code pair-le <MAC>...} — re-bond earbuds over LE (drops a classic-only bond), refresh UUIDs, forbid A2DP/HFP</li>
+ *   <li>{@code pair-auto [seconds]} — scan for nearby LE Audio earbuds in pairing mode and pair-le them</li>
+ *   <li>{@code scan [seconds]} — list every LE advertiser seen in a short scan (rssi, name, LE Audio flag)</li>
  *   <li>{@code classic-off <MAC>} — forbid A2DP/HFP so the earbud accepts the LE link</li>
  *   <li>{@code classic-on <MAC>} — allow A2DP/HFP again</li>
  *   <li>{@code policy <MAC> <profileId> <value>} — raw setConnectionPolicy</li>
@@ -113,6 +121,15 @@ public class LeaTool {
                 for (int i = 1; i < args.length; i++) ok &= pairLe(device(args[i]));
                 return ok ? 0 : 1;
             }
+            case "pair-auto":
+                if (args.length > 1) SCAN_MS = Long.parseLong(args[1]) * 1000;
+                return pairAuto() ? 0 : 1;
+            case "scan":
+                if (args.length > 1) SCAN_MS = Long.parseLong(args[1]) * 1000;
+                for (Map.Entry<String, String> e : scan(true).entrySet()) {
+                    System.out.println(e.getKey() + " " + e.getValue());
+                }
+                return 0;
             case "classic-off":
                 requireArgs(args, 2);
                 setPolicy(device(args[1]), A2DP, POLICY_FORBIDDEN);
@@ -259,6 +276,80 @@ public class LeaTool {
         setPolicy(dev, HEADSET, POLICY_FORBIDDEN);
         System.out.println(dev.getAddress() + ": bonded over LE with LE Audio");
         return true;
+    }
+
+    // shortcut: an RSSI floor keeps other people's earbuds out; confirm candidates if that proves loose.
+    static final int MIN_RSSI = -70;
+    static long SCAN_MS = 12000;
+
+    /**
+     * Scan for SCAN_MS. Returns address -> "rssi=.. name=.. lea=.." for LE Audio advertisers
+     * (ASCS in the UUID list or service data), or for every advertiser when {@code all}.
+     */
+    private static Map<String, String> scan(boolean all) throws Exception {
+        Map<String, String> found = new LinkedHashMap<>();
+        BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) {
+            System.out.println("LE scanner unavailable (is Bluetooth on?)");
+            return found;
+        }
+        Map<String, Integer> best = new HashMap<>();
+        ScanCallback callback = new ScanCallback() {
+            @Override
+            public void onScanResult(int type, ScanResult result) {
+                ScanRecord rec = result.getScanRecord();
+                if (rec == null) return;
+                List<ParcelUuid> uuids = rec.getServiceUuids();
+                boolean lea = (uuids != null && uuids.contains(ASCS)) || rec.getServiceData(ASCS) != null;
+                if (!lea && !all) return;
+                String addr = result.getDevice().getAddress();
+                synchronized (found) {
+                    Integer prev = best.get(addr);
+                    if (prev != null && prev >= result.getRssi() && !lea) return;
+                    best.put(addr, Math.max(prev == null ? -999 : prev, result.getRssi()));
+                    found.put(addr, "rssi=" + best.get(addr) + " name=" + rec.getDeviceName() + " lea=" + lea);
+                }
+            }
+        };
+        // LE Audio earbuds announce over extended advertising, which legacy-only scans drop.
+        ScanSettings settings = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setLegacy(false)
+                .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+                .build();
+        System.out.println("scanning " + SCAN_MS / 1000 + " s...");
+        scanner.startScan(null, settings, callback);
+        // Also run a classic inquiry, like the Settings pairing screen: some earbuds only show
+        // their LE Audio advertising while the phone is discovering.
+        boolean inquiry = adapter.startDiscovery();
+        Thread.sleep(SCAN_MS);
+        scanner.stopScan(callback);
+        if (inquiry) adapter.cancelDiscovery();
+        synchronized (found) {
+            return new LinkedHashMap<>(found);
+        }
+    }
+
+    /** Pair every nearby LE Audio advertiser that is not yet bonded with LE Audio. */
+    private static boolean pairAuto() throws Exception {
+        Map<String, String> found = scan(false);
+        List<BluetoothDevice> targets = new ArrayList<>();
+        for (Map.Entry<String, String> e : found.entrySet()) {
+            BluetoothDevice dev = device(e.getKey());
+            boolean done = dev.getBondState() == BluetoothDevice.BOND_BONDED && hasLeAudioUuid(dev);
+            int rssi = Integer.parseInt(e.getValue().substring(5, e.getValue().indexOf(' ')));
+            boolean near = rssi >= MIN_RSSI;
+            System.out.println(e.getKey() + " " + e.getValue()
+                    + (done ? " (already paired)" : near ? "" : " (too far)"));
+            if (!done && near) targets.add(dev);
+        }
+        if (targets.isEmpty()) {
+            System.out.println("no LE Audio earbuds to pair (put them in pairing mode and keep them close)");
+            return false;
+        }
+        boolean ok = true;
+        for (BluetoothDevice dev : targets) ok &= pairLe(dev);
+        return ok;
     }
 
     private static boolean setVcpVolume(BluetoothDevice dev, int volume, boolean group) throws Exception {

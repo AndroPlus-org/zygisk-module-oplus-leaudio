@@ -48,17 +48,21 @@ hook=installed mapped=1 dev=254:66 inode=72 commit=0 dlopen_ext=1 dlopen=0
 
 1. ファイル差し替え版（`oplus-leaudio-unlock`）を入れている場合は削除します。
 2. モジュールをインストールして再起動します。
-3. イヤホンの登録をすべて解除し、イヤホンをペアリングモードにします。
-4. 設定の「新しいデバイスをペアリング」画面を開いたまま（スマホが周辺を検索し続けている状態）で、左右のアドレスを指定して LE でペアリングします。設定アプリから普通にペアリングすると、Classic（A2DP）としてだけ登録されることがあります。
-5. 接続されないときは、アクションボタン（`action.sh`）を押します。パッチ結果の表示と再接続を行います。
+3. イヤホンの登録をすべて解除します。
+4. イヤホンをペアリングモードにし、スマホの近くに置いて、Magisk / KernelSU マネージャーでこのモジュールのアクションボタンを押します。
+
+アクションボタンは、まず登録済みの LE Audio イヤホンへの接続を試します。つながらなければ周辺を約12秒検索し、LE Audio の広告を出している機器のうち、未登録のものや Classic だけで登録されているものを LE でペアリングしてから接続します。設定アプリからペアリングすると Classic（A2DP）としてだけ登録されることがありますが、その場合もアクションボタンで LE に登録し直せます。
+
+近くにいる他人のイヤホンを拾わないよう、電波の強い機器（RSSI -70 dBm 以上）だけを対象にします。見つからないときは、イヤホンをスマホに近づけてからもう一度押してください。
+
+ターミナルから操作する場合:
 
 ```sh
-sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh pair-le <左のMAC> <右のMAC>
+sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh pair-auto
+sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh pair-le <MAC>...
 sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh connect-all
 sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh list
 ```
-
-左右のアドレスは、ペアリングモード中に `leatool.sh list` では分からないため、Classic で一度登録されたアドレスや、イヤホンのアプリなどで確認してください（MOONDROP Sparxie は Classic と片耳の LE が同じアドレス、もう片耳の LE が別アドレスです）。
 
 ### leatool のコマンド
 
@@ -67,6 +71,8 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 | コマンド | 内容 |
 | --- | --- |
 | `list` | 登録済み機器の LE Audio UUID、各プロファイルのポリシーと接続状態を表示 |
+| `pair-auto [秒]` | 約12秒（指定可）検索し、ペアリングモードの LE Audio イヤホン（RSSI -70 dBm 以上）を `pair-le` する |
+| `scan [秒]` | 検索で見えた LE 機器をすべて表示（電波強度、名前、LE Audio の印）。見つからないときの調査用 |
 | `pair-le <MAC>...` | Classic だけの登録を消して LE でペアリングし直し、LE Audio UUID を取得して A2DP / HFP を禁止 |
 | `connect <MAC>` | LE Audio / CSIP / VCP を許可し、BASS と A2DP / HFP を禁止してから LE Audio で接続 |
 | `connect-all` | LE Audio UUID を持つ登録済み機器をすべて接続 |
@@ -82,6 +88,8 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 - **root から実行するとペアリングできない**: Bluetooth サービスは uid 0 からの `createBond` を拒否します。`leatool` は root で起動されると自動で uid 1000 に切り替わります。
 - **BASS を有効にすると Bluetooth が落ちる**: ホワイトリスト外の機器で `OplusBassClientService` が null になり、`com.android.bluetooth` がクラッシュします。`connect` は BASS を必ず禁止にしてから接続します。
 - **再生やゲームで途切れて再接続される**: `persist.bluetooth.gamemode` による双方向構成が原因です。`game-mode` パッチで回避しています。値は `su -c getprop persist.bluetooth.gamemode` で確認できます（root でないと見えません）。
+- **ペアリングモードでも見つからない**: イヤホン側の LE Audio 設定がオフだと、LE Audio の広告を出しません。MOONDROP Sparxie では、設定アプリから Classic でペアリングしたあとなどに MOONDROP アプリの LE Audio 設定がオフに戻されることがあります。アプリでオンにしてからペアリングモードにしてください。`leatool.sh scan` で `lea=true` の機器が出るかを確認できます。
+- **設定画面に同じイヤホンが2つ表示される**: 左右が別々の LE 機器として登録されるためです（ColorOS は他社製イヤホンの左右をまとめて表示しません）。動作には影響しません。
 - **VCP を無効にしてはいけない**: LE Audio のメディア音量は絶対音量（スマホ側では減衰させず、VCP でイヤホンの音量を変える方式）なので、VCP を無効にすると音量キーが効かなくなります。
 - **左右が別グループになる**: CSIS の登録順によっては、同じ SIRK なのに左右が別グループとして保存され、片耳しか鳴りません。`/data/misc/bluedroid/bt_config.conf` で、2台目の `DeviceGroupBin` と `CsisSetInfoBin` の3バイト目（グループ ID）を1台目に揃えてください。編集するときは Bluetooth をオフにし、`com.android.bluetooth` を `kill -STOP` してから行い、その後プロセスを kill して再起動させます。
 
