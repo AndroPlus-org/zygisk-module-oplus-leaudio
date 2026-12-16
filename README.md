@@ -14,10 +14,13 @@ ColorOS の Bluetooth スタック（`libbluetooth_jni.so`）を `com.android.bl
 | `adv-strip` | `adv data modified: removal of lea uuids` を参照する関数の先頭にある `cmp w2, #2` / `b.eq` / `cbnz w2` | `cbnz` を無条件分岐に | 広告データから LE Audio UUID を削除しない |
 | `gatt-filter` | `index:{} uuid:{}` 直後の UUID ループから呼ばれ、`bl` / `tbz w0, #0` / `mov w0, #1` の形を持つ判定関数 | 判定呼び出しを `mov w0, #1` に | GATT 探索結果の LE Audio UUID（PACS / ASCS / CSIS / VCS など）を残す |
 | `vcp-timeout` | `Operation {} is taking too long for devices:` を参照する関数（VCP の操作監視タイマー） | 再待機の代わりに操作をキューから外し、`StartQueueOperation`（`Current operation_id: {}` を参照する関数）を呼ぶコードを生成 | 値が変わらない VCP 命令に応答しないイヤホンで、音量変更が永久に止まる問題を防ぐ |
+| `game-mode` | 読み取り専用データ内の文字列 `persist.bluetooth.gamemode` | `persist.bluetooth.gamemod0`（存在しないプロパティ名）に1文字書き換え | ゲーム起動時や設定が残ったときに、音楽でもマイク付きの双方向構成が強制され、ストリームが開始できずに途切れる問題を防ぐ |
+
+`game-mode` について: ColorOS はゲーム中に `persist.bluetooth.gamemode` を `true` にし、Bluetooth スタックはこれを見て GAME（再生＋マイク）の構成を選びます。マイクを使わない再生ではマイク方向のストリームが開始されず、2秒でタイムアウトして切断・再接続を繰り返します。スタックはこのプロパティを読むだけなので、名前を変えるとすべての読み取りが既定値の `false` になります。ColorOS の LE Audio ゲーム用低遅延（マイク付き）機能はすべての LE Audio 機器で無効になります。
 
 `vcp-timeout` は、インスタンスのグローバル変数、操作リストのオフセット、ノードを指すレジスタ、再開位置を元の関数から読み取ってコードを組み立てます。外した操作オブジェクトは解放しません（実行中のアラームコールバックが自分のアラームを解放してしまうため）。打ち切りのたびに数十バイトが解放されずに残りますが、実用上の問題はありません。
 
-どれかの形が一致しない場合、そのパッチは当てずにライブラリをそのままにします。すでにパッチ済み（ファイル差し替え版を含む）の場合も何もしません。
+`applied=` に4つすべてが出ていれば有効です。どれかの形が一致しない場合、そのパッチは当てずにライブラリをそのままにします。すでにパッチ済み（ファイル差し替え版を含む）の場合も何もしません。
 
 ### いつ当てるか
 
@@ -30,7 +33,8 @@ pid=14520
 adv-strip=applied +0x4e22d4 fn 0x4e2274
 gatt-filter=applied +0x59c25c gate 0x59c25c
 vcp-timeout=applied +0x6cb644 fn 0x6cb56c node x21 list +0x30 queue 0x6cadc8
-applied=3 via=dlopen hook
+game-mode=applied +0x5a110 string 0x5a0f7
+applied=4 via=dlopen hook
 hook=installed mapped=1 dev=254:66 inode=72 commit=0 dlopen_ext=1 dlopen=0
 ```
 
@@ -77,6 +81,7 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 - **Classic で登録・接続されてしまう**: ColorOS はホワイトリスト外の機器の LE Audio ポリシーをペアリング直後に「禁止」にし、A2DP / HFP を許可に戻します。Classic で接続中のイヤホンは LE 接続を受け付けないため、`connect` は A2DP / HFP を禁止してから接続します。Classic に戻すときは `classic-on <MAC>` を実行します。
 - **root から実行するとペアリングできない**: Bluetooth サービスは uid 0 からの `createBond` を拒否します。`leatool` は root で起動されると自動で uid 1000 に切り替わります。
 - **BASS を有効にすると Bluetooth が落ちる**: ホワイトリスト外の機器で `OplusBassClientService` が null になり、`com.android.bluetooth` がクラッシュします。`connect` は BASS を必ず禁止にしてから接続します。
+- **再生やゲームで途切れて再接続される**: `persist.bluetooth.gamemode` による双方向構成が原因です。`game-mode` パッチで回避しています。値は `su -c getprop persist.bluetooth.gamemode` で確認できます（root でないと見えません）。
 - **VCP を無効にしてはいけない**: LE Audio のメディア音量は絶対音量（スマホ側では減衰させず、VCP でイヤホンの音量を変える方式）なので、VCP を無効にすると音量キーが効かなくなります。
 - **左右が別グループになる**: CSIS の登録順によっては、同じ SIRK なのに左右が別グループとして保存され、片耳しか鳴りません。`/data/misc/bluedroid/bt_config.conf` で、2台目の `DeviceGroupBin` と `CsisSetInfoBin` の3バイト目（グループ ID）を1台目に揃えてください。編集するときは Bluetooth をオフにし、`com.android.bluetooth` を `kill -STOP` してから行い、その後プロセスを kill して再起動させます。
 

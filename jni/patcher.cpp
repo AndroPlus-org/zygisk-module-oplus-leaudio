@@ -363,8 +363,41 @@ Patch FindVcpTimeoutPatch(const Image& img) {
     return p;
 }
 
+Patch FindGameModePatch(const Image& img) {
+    // ColorOS sets persist.bluetooth.gamemode while a game runs; the stack then forces a
+    // sink+source GAME configuration, whose source ASE never starts without a recorder, so
+    // the stream times out. The stack only reads the property: rename it in place so every
+    // reader sees the "false" default.
+    static const char kName[] = "persist.bluetooth.gamemode";
+    static const char kRenamed[] = "persist.bluetooth.gamemod0";
+    Patch p;
+    p.name = "game-mode";
+    p.code = false;
+    uint64_t str = FindCString(img, kRenamed);
+    const bool already = str != 0;
+    if (!already) str = FindCString(img, kName);
+    if (str == 0) {
+        p.detail = "string not found";
+        return p;
+    }
+    const uint64_t last = str + sizeof(kName) - 2;  // the trailing 'e'
+    p.vaddr = last & ~3ULL;
+    const uint32_t word = At(img, p.vaddr);
+    p.expect = {word};
+    p.detail = "string " + Hex(str);
+    if (already) {
+        p.state = State::AlreadyPatched;
+        return p;
+    }
+    const unsigned shift = static_cast<unsigned>(last - p.vaddr) * 8;
+    p.replace = {(word & ~(0xffu << shift)) | (static_cast<uint32_t>('0') << shift)};
+    p.state = State::Found;
+    return p;
+}
+
 std::vector<Patch> FindAllPatches(const Image& img) {
-    return {FindAdvStripPatch(img), FindGattFilterPatch(img), FindVcpTimeoutPatch(img)};
+    return {FindAdvStripPatch(img), FindGattFilterPatch(img), FindVcpTimeoutPatch(img),
+            FindGameModePatch(img)};
 }
 
 }  // namespace lea

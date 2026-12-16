@@ -31,6 +31,7 @@ struct Patch {
     std::vector<uint32_t> expect;
     std::vector<uint32_t> replace;
     std::string detail;
+    bool code = true;  // false: patch lives in read-only data, restore PROT_READ afterwards
 };
 
 // Patch 1: keep LE Audio UUIDs in advertising data of non-OPPO devices.
@@ -39,6 +40,8 @@ Patch FindAdvStripPatch(const Image& img);
 Patch FindGattFilterPatch(const Image& img);
 // Patch 3: drop a VCP operation that timed out instead of waiting forever.
 Patch FindVcpTimeoutPatch(const Image& img);
+// Patch 4: ignore persist.bluetooth.gamemode, which forces a bidirectional GAME stream.
+Patch FindGameModePatch(const Image& img);
 
 std::vector<Patch> FindAllPatches(const Image& img);
 

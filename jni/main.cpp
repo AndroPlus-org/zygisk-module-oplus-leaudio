@@ -75,15 +75,18 @@ bool WriteCode(uintptr_t addr, const lea::Patch& patch) {
     const uintptr_t page_size = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
     const uintptr_t start = addr & ~(page_size - 1);
     const uintptr_t end = (addr + len + page_size - 1) & ~(page_size - 1);
-    // Keep the pages executable throughout; the library has not run any code yet.
-    if (mprotect(reinterpret_cast<void*>(start), end - start, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        LOGW("%s: mprotect RWX failed: %s", patch.name.c_str(), strerror(errno));
+    // Keep code pages executable throughout; the library has not run any code yet.
+    const int original = patch.code ? PROT_READ | PROT_EXEC : PROT_READ;
+    if (mprotect(reinterpret_cast<void*>(start), end - start, original | PROT_WRITE) != 0) {
+        LOGW("%s: mprotect writable failed: %s", patch.name.c_str(), strerror(errno));
         return false;
     }
     memcpy(reinterpret_cast<void*>(addr), patch.replace.data(), len);
-    __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
-    if (mprotect(reinterpret_cast<void*>(start), end - start, PROT_READ | PROT_EXEC) != 0) {
-        LOGW("%s: restoring R-X failed: %s", patch.name.c_str(), strerror(errno));
+    if (patch.code) {
+        __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
+    }
+    if (mprotect(reinterpret_cast<void*>(start), end - start, original) != 0) {
+        LOGW("%s: restoring protection failed: %s", patch.name.c_str(), strerror(errno));
     }
     return memcmp(reinterpret_cast<const void*>(addr), patch.replace.data(), len) == 0;
 }
