@@ -25,8 +25,9 @@ import java.util.concurrent.TimeUnit;
  * Commands:
  * <ul>
  *   <li>{@code list} — bonded devices, LE Audio UUID, profile policies and states</li>
- *   <li>{@code connect <MAC>} — allow LE Audio/CSIP/VCP, forbid BASS, then connect LE Audio</li>
- *   <li>{@code connect-all} — the same for every bonded device whose LE Audio policy is allowed</li>
+ *   <li>{@code connect <MAC>} — allow LE Audio/CSIP/VCP, forbid BASS and A2DP/HFP, then connect LE Audio</li>
+ *   <li>{@code connect-all} — the same for every bonded device with an LE Audio UUID</li>
+ *   <li>{@code pair-le <MAC>...} — re-bond earbuds over LE (drops a classic-only bond), refresh UUIDs, forbid A2DP/HFP</li>
  *   <li>{@code classic-off <MAC>} — forbid A2DP/HFP so the earbud accepts the LE link</li>
  *   <li>{@code classic-on <MAC>} — allow A2DP/HFP again</li>
  *   <li>{@code policy <MAC> <profileId> <value>} — raw setConnectionPolicy</li>
@@ -54,6 +55,11 @@ public class LeaTool {
     private static final Map<Integer, BluetoothProfile> proxies = new HashMap<>();
 
     public static void main(String[] args) throws Exception {
+        // AdapterService rejects createBond from uid 0; act as the system uid instead.
+        if (android.os.Process.myUid() == 0) {
+            android.os.Process.class.getMethod("setGid", int.class).invoke(null, 1000);
+            android.os.Process.class.getMethod("setUid", int.class).invoke(null, 1000);
+        }
         Looper.prepareMainLooper();
         initContext();
         if (adapter == null) {
@@ -101,6 +107,12 @@ public class LeaTool {
                 return connect(device(args[1])) ? 0 : 1;
             case "connect-all":
                 return connectAll();
+            case "pair-le": {
+                requireArgs(args, 2);
+                boolean ok = true;
+                for (int i = 1; i < args.length; i++) ok &= pairLe(device(args[i]));
+                return ok ? 0 : 1;
+            }
             case "classic-off":
                 requireArgs(args, 2);
                 setPolicy(device(args[1]), A2DP, POLICY_FORBIDDEN);
@@ -171,6 +183,10 @@ public class LeaTool {
         // LE Audio media volume is absolute: the phone changes loudness only through VCP.
         setPolicy(dev, VOLUME_CONTROL, POLICY_ALLOWED);
         setPolicy(dev, LE_AUDIO, POLICY_ALLOWED);
+        // A dual-mode earbud connected over A2DP/HFP refuses the LE link, and ColorOS
+        // re-allows those profiles after bonding.
+        setPolicy(dev, A2DP, POLICY_FORBIDDEN);
+        setPolicy(dev, HEADSET, POLICY_FORBIDDEN);
         BluetoothProfile le = proxy(LE_AUDIO);
         if (le == null) return false;
         if (le.getConnectionState(dev) == BluetoothProfile.STATE_CONNECTED) {
@@ -194,19 +210,55 @@ public class LeaTool {
     }
 
     private static int connectAll() throws Exception {
-        BluetoothProfile le = proxy(LE_AUDIO);
-        if (le == null) return 1;
         List<BluetoothDevice> targets = new ArrayList<>();
+        // ColorOS sets LE Audio policies to 0 by itself after bonding a non-whitelisted device,
+        // so the policy says nothing about the user's choice; the LE Audio UUID decides.
         for (BluetoothDevice dev : adapter.getBondedDevices()) {
-            if (hasLeAudioUuid(dev) && getPolicy(le, dev) == POLICY_ALLOWED) targets.add(dev);
+            if (hasLeAudioUuid(dev)) targets.add(dev);
         }
         if (targets.isEmpty()) {
-            System.out.println("no bonded LE Audio device with allowed policy");
+            System.out.println("no bonded LE Audio device (classic-only bond? run pair-le <MAC>...)");
             return 1;
         }
         boolean any = false;
         for (BluetoothDevice dev : targets) any |= connect(dev);
         return any ? 0 : 1;
+    }
+
+    /**
+     * Settings may bond a dual-mode earbud over BR/EDR only, leaving no LE Audio services.
+     * Re-bond it over LE, refresh its LE UUIDs and forbid A2DP/HFP so it accepts the LE link.
+     */
+    private static boolean pairLe(BluetoothDevice dev) throws Exception {
+        if (dev.getBondState() == BluetoothDevice.BOND_BONDED && hasLeAudioUuid(dev)) {
+            System.out.println(dev.getAddress() + ": already bonded with LE Audio");
+            return true;
+        }
+        if (dev.getBondState() != BluetoothDevice.BOND_NONE) {
+            BluetoothDevice.class.getMethod("removeBond").invoke(dev);
+            for (int i = 0; i < 20 && dev.getBondState() != BluetoothDevice.BOND_NONE; i++) Thread.sleep(500);
+            System.out.println(dev.getAddress() + ": removed classic bond");
+            Thread.sleep(1000);
+        }
+        Object started = BluetoothDevice.class.getMethod("createBond", int.class)
+                .invoke(dev, BluetoothDevice.TRANSPORT_LE);
+        System.out.println(dev.getAddress() + ": createBond(LE)=" + started
+                + " (confirm the pairing dialog if one appears)");
+        for (int i = 0; i < 60 && dev.getBondState() != BluetoothDevice.BOND_BONDED; i++) Thread.sleep(500);
+        if (dev.getBondState() != BluetoothDevice.BOND_BONDED) {
+            System.out.println(dev.getAddress() + ": LE bond failed (put the earbuds in pairing mode and retry)");
+            return false;
+        }
+        BluetoothDevice.class.getMethod("fetchUuidsWithSdp", int.class).invoke(dev, BluetoothDevice.TRANSPORT_LE);
+        for (int i = 0; i < 30 && !hasLeAudioUuid(dev); i++) Thread.sleep(500);
+        if (!hasLeAudioUuid(dev)) {
+            System.out.println(dev.getAddress() + ": bonded but no LE Audio UUID (is the gatt-filter patch applied?)");
+            return false;
+        }
+        setPolicy(dev, A2DP, POLICY_FORBIDDEN);
+        setPolicy(dev, HEADSET, POLICY_FORBIDDEN);
+        System.out.println(dev.getAddress() + ": bonded over LE with LE Audio");
+        return true;
     }
 
     private static boolean setVcpVolume(BluetoothDevice dev, int volume, boolean group) throws Exception {

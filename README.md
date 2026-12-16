@@ -44,13 +44,17 @@ hook=installed mapped=1 dev=254:66 inode=72 commit=0 dlopen_ext=1 dlopen=0
 
 1. ファイル差し替え版（`oplus-leaudio-unlock`）を入れている場合は削除します。
 2. モジュールをインストールして再起動します。
-3. イヤホンの登録をすべて解除してから、ペアリングし直します。
-4. 接続されないときは、アクションボタン（`action.sh`）を押します。パッチ結果の表示と再接続を行います。
+3. イヤホンの登録をすべて解除し、イヤホンをペアリングモードにします。
+4. 設定の「新しいデバイスをペアリング」画面を開いたまま（スマホが周辺を検索し続けている状態）で、左右のアドレスを指定して LE でペアリングします。設定アプリから普通にペアリングすると、Classic（A2DP）としてだけ登録されることがあります。
+5. 接続されないときは、アクションボタン（`action.sh`）を押します。パッチ結果の表示と再接続を行います。
 
 ```sh
-sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh list
+sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh pair-le <左のMAC> <右のMAC>
 sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh connect-all
+sh /data/adb/modules/zygisk-oplus-leaudio/leatool.sh list
 ```
+
+左右のアドレスは、ペアリングモード中に `leatool.sh list` では分からないため、Classic で一度登録されたアドレスや、イヤホンのアプリなどで確認してください（MOONDROP Sparxie は Classic と片耳の LE が同じアドレス、もう片耳の LE が別アドレスです）。
 
 ### leatool のコマンド
 
@@ -59,8 +63,9 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 | コマンド | 内容 |
 | --- | --- |
 | `list` | 登録済み機器の LE Audio UUID、各プロファイルのポリシーと接続状態を表示 |
-| `connect <MAC>` | LE Audio / CSIP / VCP を許可し、BASS を禁止してから LE Audio で接続 |
-| `connect-all` | LE Audio が許可されている登録済み機器をすべて接続 |
+| `pair-le <MAC>...` | Classic だけの登録を消して LE でペアリングし直し、LE Audio UUID を取得して A2DP / HFP を禁止 |
+| `connect <MAC>` | LE Audio / CSIP / VCP を許可し、BASS と A2DP / HFP を禁止してから LE Audio で接続 |
+| `connect-all` | LE Audio UUID を持つ登録済み機器をすべて接続 |
 | `classic-off <MAC>` | A2DP / HFP を禁止（LE で接続させたいときに使う） |
 | `classic-on <MAC>` | A2DP / HFP を許可に戻す |
 | `policy <MAC> <profileId> <value>` | `setConnectionPolicy` をそのまま呼ぶ |
@@ -69,7 +74,8 @@ root（または system 権限 uid 1000）で `app_process` から動く補助�
 ## 既知の問題と対処
 
 - **自動で再接続しない**: ColorOS は Targeted Announcement を受けたときだけ LE Audio を自動接続しますが、Sparxie は General Announcement しか出しません。Bluetooth を入れ直した後やケースから出し直した後は、アクションボタンで接続してください。
-- **Classic で接続されてしまう**: 左右のどちらかが Classic で接続中だと、イヤホンが LE 接続を受け付けないことがあります。その場合は `classic-off <MAC>` を実行します。
+- **Classic で登録・接続されてしまう**: ColorOS はホワイトリスト外の機器の LE Audio ポリシーをペアリング直後に「禁止」にし、A2DP / HFP を許可に戻します。Classic で接続中のイヤホンは LE 接続を受け付けないため、`connect` は A2DP / HFP を禁止してから接続します。Classic に戻すときは `classic-on <MAC>` を実行します。
+- **root から実行するとペアリングできない**: Bluetooth サービスは uid 0 からの `createBond` を拒否します。`leatool` は root で起動されると自動で uid 1000 に切り替わります。
 - **BASS を有効にすると Bluetooth が落ちる**: ホワイトリスト外の機器で `OplusBassClientService` が null になり、`com.android.bluetooth` がクラッシュします。`connect` は BASS を必ず禁止にしてから接続します。
 - **VCP を無効にしてはいけない**: LE Audio のメディア音量は絶対音量（スマホ側では減衰させず、VCP でイヤホンの音量を変える方式）なので、VCP を無効にすると音量キーが効かなくなります。
 - **左右が別グループになる**: CSIS の登録順によっては、同じ SIRK なのに左右が別グループとして保存され、片耳しか鳴りません。`/data/misc/bluedroid/bt_config.conf` で、2台目の `DeviceGroupBin` と `CsisSetInfoBin` の3バイト目（グループ ID）を1台目に揃えてください。編集するときは Bluetooth をオフにし、`com.android.bluetooth` を `kill -STOP` してから行い、その後プロセスを kill して再起動させます。
