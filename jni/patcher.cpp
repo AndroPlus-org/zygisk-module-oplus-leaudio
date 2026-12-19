@@ -7,6 +7,7 @@ namespace lea {
 namespace {
 
 constexpr uint32_t kBtiC = 0xd503245f;
+constexpr uint32_t kPaciasp = 0xd503233f;
 constexpr uint32_t kCmpW2Imm2 = 0x7100085f;     // cmp w2, #0x2
 constexpr uint32_t kMovW0Imm1 = 0x52800020;     // mov w0, #0x1
 constexpr uint32_t kMovW1Imm3000 = 0x52817701;  // mov w1, #0xbb8
@@ -71,6 +72,10 @@ uint64_t CbTarget(uint64_t pc, uint32_t insn) {
     return pc + (SignExtend((insn >> 5) & 0x7ffff, 19) << 2);
 }
 bool IsTbzW0Bit0(uint32_t insn) { return (insn & 0xfff8001f) == 0x36000000; }
+bool IsTbnzW0Bit0(uint32_t insn) { return (insn & 0xfff8001f) == 0x37000000; }
+uint64_t TbTarget(uint64_t pc, uint32_t insn) {
+    return pc + (SignExtend((insn >> 5) & 0x3fff, 14) << 2);
+}
 
 // --- encoders --------------------------------------------------------------------------------
 
@@ -139,10 +144,15 @@ std::vector<uint64_t> FindXrefs(const Image& img, uint64_t target) {
     return out;
 }
 
-// Nearest preceding `bti c` (function entry), searching at most `limit` bytes back.
+// Nearest preceding function entry (`bti c` or `paciasp`), searching at most `limit` bytes back.
 uint64_t FunctionStart(const Image& img, uint64_t addr, uint64_t limit = 0x8000) {
     for (uint64_t pc = addr & ~3ULL; pc + limit > addr && IsCode(img, pc); pc -= 4) {
-        if (At(img, pc) == kBtiC) return pc;
+        const uint32_t insn = At(img, pc);
+        if (insn == kBtiC) return pc;
+        if (insn == kPaciasp) {
+            if (pc >= 4 && IsCode(img, pc - 4) && At(img, pc - 4) == kBtiC) return pc - 4;
+            return pc;
+        }
         if (pc < 4) break;
     }
     return 0;
@@ -220,10 +230,18 @@ Patch FindGattFilterPatch(const Image& img) {
         const uint32_t insn = At(img, pc);
         if (!IsBl(insn)) continue;
         const uint64_t fn = BranchTarget(pc, insn);
-        if (!IsCode(img, fn) || At(img, fn) != kBtiC) continue;
+        if (!IsCode(img, fn)) continue;
+        const uint32_t entry = At(img, fn);
+        if (entry != kBtiC && entry != kPaciasp) continue;
         for (uint64_t q = fn; q < fn + 0x40 && IsCode(img, q + 8); q += 4) {
             const uint32_t a = At(img, q);
-            if (!IsTbzW0Bit0(At(img, q + 4)) || At(img, q + 8) != kMovW0Imm1) continue;
+            const uint32_t b = At(img, q + 4);
+            bool match = IsTbzW0Bit0(b) && At(img, q + 8) == kMovW0Imm1;
+            if (!match && IsTbnzW0Bit0(b)) {
+                const uint64_t tgt = TbTarget(q + 4, b);
+                match = IsCode(img, tgt) && At(img, tgt) == kMovW0Imm1;
+            }
+            if (!match) continue;
             if (IsBl(a) || a == kMovW0Imm1) {
                 if (found != 0 && found != q) {
                     p.detail = "ambiguous gate helper";
@@ -318,8 +336,8 @@ Patch FindVcpTimeoutPatch(const Image& img) {
     // StartQueueOperation(this)
     std::string queue_detail;
     const uint64_t start_queue = SingleXrefFunction(img, "Current operation_id: {}", &queue_detail);
-    if (start_queue == 0) {
-        p.detail = queue_detail;
+    if (start_queue == 0 || start_queue == fn) {
+        p.detail = start_queue == 0 ? queue_detail : "queue function collided with timeout handler";
         return p;
     }
 
